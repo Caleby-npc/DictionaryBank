@@ -4,12 +4,36 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Dictionary</title>
+
+  <!--
+    Apply the theme BEFORE the page is drawn, so there is no "flash" of the
+    wrong colours on reload. It must run here in the <head>, before the CSS
+    is used to paint anything. The rest of the theme code lives in script.js.
+  -->
+  <script>
+    (function () {
+      // Default: follow the operating system's light/dark setting.
+      var theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      try {
+        var saved = localStorage.getItem("wordLookup.theme");
+        // Only accept the two valid values; anything else is ignored.
+        if (saved === "light" || saved === "dark") theme = saved;
+      } catch (e) {
+        // Storage is blocked: just keep the OS setting.
+      }
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <main class="container">
     <header class="header">
-      <h1>Dictionary</h1>
+      <div class="title-row">
+        <h1>Dictionary</h1>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">🌙</button>
+      </div>
       <p class="subtitle">Look up any English word</p>
     </header>
 
@@ -32,6 +56,9 @@
       <button type="submit" id="search-button">Search</button>
     </form>
 
+    <!-- Shown only if the browser blocks localStorage or it is full. -->
+    <div id="storage-warning" class="message warning" role="alert" hidden></div>
+
     <div id="message" class="message" role="status" aria-live="polite" hidden></div>
 
     <section id="result" class="result" hidden aria-live="polite">
@@ -44,8 +71,24 @@
           &#9654;
         </button>
       </div>
+      <p id="save-status" class="save-status" hidden></p>
       <div id="meanings"></div>
       <p id="source" class="source"></p>
+    </section>
+
+    <!-- Words saved in localStorage. Filled in by script.js. -->
+    <section class="my-words" aria-labelledby="my-words-title">
+      <div class="my-words-header">
+        <h2 id="my-words-title">
+          My Words
+          <span id="word-count" class="badge">0</span>
+        </h2>
+        <button id="clear-all" class="clear-all" type="button" hidden>Clear all</button>
+      </div>
+      <p id="my-words-empty" class="my-words-empty">
+        No saved words yet. Words you look up will appear here.
+      </p>
+      <ul id="my-words-list" class="my-words-list"></ul>
     </section>
   </main>
 

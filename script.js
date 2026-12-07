@@ -1,6 +1,12 @@
 const API_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/";
 const TIMEOUT_MS = 10000;
 
+// Keys used in localStorage. The "wordLookup." prefix keeps them from
+// clashing with anything else saved by other pages on the same site.
+const WORDS_KEY = "wordLookup.words";
+const THEME_KEY = "wordLookup.theme";
+const VALID_THEMES = ["light", "dark"];
+
 const form = document.getElementById("search-form");
 const input = document.getElementById("search-input");
 const button = document.getElementById("search-button");
@@ -11,8 +17,91 @@ const phoneticEl = document.getElementById("phonetic");
 const audioButton = document.getElementById("audio-button");
 const meaningsEl = document.getElementById("meanings");
 const sourceEl = document.getElementById("source");
+const saveStatusEl = document.getElementById("save-status");
+const storageWarningEl = document.getElementById("storage-warning");
+const themeToggle = document.getElementById("theme-toggle");
+const myWordsList = document.getElementById("my-words-list");
+const myWordsEmpty = document.getElementById("my-words-empty");
+const wordCountEl = document.getElementById("word-count");
+const clearAllButton = document.getElementById("clear-all");
 
 let audio = null;
+let savedWords = [];       // in-memory copy of My Words (the source of truth while the page is open)
+let displayedWord = null;  // the word currently shown in the result card
+let currentSearchId = 0;   // lets us ignore replies from older, slower searches
+
+/* ---------- Safe localStorage helpers ---------- */
+// localStorage can throw errors, for example when the browser blocks storage
+// (strict privacy settings, some private windows) or when it is full.
+// Every read and write goes through these two functions, which catch those
+// errors so a storage problem never crashes the app.
+
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key); // null if nothing is saved under this key
+  } catch (error) {
+    showStorageWarning(error);
+    return null;
+  }
+}
+
+// Returns true if the value was saved, false if it wasn't.
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (error) {
+    showStorageWarning(error);
+    return false;
+  }
+}
+
+function showStorageWarning(error) {
+  // Browsers use different names for the "storage is full" error.
+  const isFull =
+    error && (error.name === "QuotaExceededError" || error.name === "NS_ERROR_DOM_QUOTA_REACHED");
+
+  storageWarningEl.textContent = isFull
+    ? "Your browser's storage is full, so changes to My Words and the theme can't be saved right now."
+    : "Your browser is blocking storage, so My Words and your theme choice won't be kept after you leave this page.";
+  storageWarningEl.hidden = false;
+}
+
+/* ---------- Dark / light mode ---------- */
+// The small script in index.html's <head> has already applied the right theme
+// before the page appeared. This code keeps the toggle button in sync and
+// handles clicks on it.
+
+const darkModeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+// Returns "light" or "dark" if the user picked one before, otherwise null.
+function getSavedTheme() {
+  const saved = readStorage(THEME_KEY);
+  return VALID_THEMES.includes(saved) ? saved : null; // invalid values are ignored
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+
+  // The button shows the mode you will switch TO.
+  const isDark = theme === "dark";
+  const label = isDark ? "Switch to light mode" : "Switch to dark mode";
+  themeToggle.textContent = isDark ? "☀️" : "🌙";
+  themeToggle.setAttribute("aria-label", label);
+  themeToggle.title = label;
+}
+
+themeToggle.addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(next);
+  // If saving fails, the theme still changes; it just won't be remembered.
+  writeStorage(THEME_KEY, next);
+});
+
+// If the user never picked a theme, follow the OS when its setting changes.
+darkModeQuery.addEventListener("change", (event) => {
+  if (!getSavedTheme()) applyTheme(event.matches ? "dark" : "light");
+});
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -163,8 +252,13 @@ audioButton.addEventListener("click", () => {
 async function search(rawWord) {
   const word = rawWord.trim();
 
+  // Give this search a number. If the user starts another search before this
+  // one finishes (e.g. by clicking a saved word), the older reply is ignored.
+  const searchId = ++currentSearchId;
+
   if (!word) {
     hideResult();
+    button.disabled = false; // in case this replaced a search that was still running
     showMessage("Please type a word to search for.", "error");
     input.focus();
     return;
@@ -181,6 +275,7 @@ async function search(rawWord) {
     const response = await fetch(API_URL + encodeURIComponent(word), {
       signal: controller.signal,
     });
+    if (searchId !== currentSearchId) return; // a newer search has started
 
     if (response.status === 404) {
       showMessage(
@@ -199,6 +294,7 @@ async function search(rawWord) {
     }
 
     const data = await response.json();
+    if (searchId !== currentSearchId) return;
     if (!Array.isArray(data) || data.length === 0) {
       showMessage(`Sorry, we couldn't find "${word}".`, "error");
       return;
@@ -206,7 +302,13 @@ async function search(rawWord) {
 
     hideMessage();
     renderResult(data);
+
+    // Only a successful search reaches this point, so failed searches
+    // (empty input, 404, network errors) never save anything.
+    const outcome = saveWord(data, word);
+    showSaveStatus(outcome);
   } catch (error) {
+    if (searchId !== currentSearchId) return;
     if (error.name === "AbortError") {
       showMessage("The request took too long. Please check your connection and try again.", "error");
     } else if (!navigator.onLine) {
@@ -216,7 +318,8 @@ async function search(rawWord) {
     }
   } finally {
     clearTimeout(timer);
-    button.disabled = false;
+    // Only the latest search re-enables the button.
+    if (searchId === currentSearchId) button.disabled = false;
   }
 }
 
@@ -323,5 +426,187 @@ function hideMessage() {
 
 function hideResult() {
   resultEl.hidden = true;
+  displayedWord = null;
   if (audio) audio.pause();
 }
+
+/* ---------- My Words (saved in localStorage) ---------- */
+// Each saved record looks like this:
+// { word: "hello", partOfSpeech: "noun", definition: "...", example: "", savedAt: 1733650000000 }
+
+// Read the saved list from localStorage. If anything is wrong with it,
+// ignore it and start with an empty list instead of crashing.
+function loadWords() {
+  const raw = readStorage(WORDS_KEY);
+  if (raw === null) return []; // nothing saved yet (or storage blocked)
+
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    console.warn("Saved words were not valid JSON. Starting with an empty list.");
+    return [];
+  }
+
+  // It must be an array, and every entry must have a non-empty "word" string.
+  const isValid =
+    Array.isArray(data) &&
+    data.every(
+      (item) =>
+        item !== null &&
+        typeof item === "object" &&
+        typeof item.word === "string" &&
+        item.word.trim() !== ""
+    );
+  if (!isValid) {
+    console.warn("Saved words were in the wrong format. Starting with an empty list.");
+    return [];
+  }
+
+  // Fill in any other missing fields so the rest of the code can rely on them.
+  return data.map((item) => ({
+    word: item.word.trim().toLowerCase(),
+    partOfSpeech: typeof item.partOfSpeech === "string" ? item.partOfSpeech : "",
+    definition: typeof item.definition === "string" ? item.definition : "",
+    example: typeof item.example === "string" ? item.example : "",
+    savedAt: typeof item.savedAt === "number" ? item.savedAt : 0,
+  }));
+}
+
+// Write the in-memory list to localStorage. Returns true if it worked.
+function storeWords() {
+  return writeStorage(WORDS_KEY, JSON.stringify(savedWords));
+}
+
+// Turn the API's reply into one small record to save.
+function buildRecord(entries, searchedWord) {
+  // Find the first meaning that actually has a definition.
+  const meanings = entries.flatMap((entry) => entry.meanings || []);
+  const hasDefinition = (def) => def && typeof def.definition === "string" && def.definition;
+  const meaning = meanings.find((m) => (m.definitions || []).some(hasDefinition));
+  const firstDef = meaning ? meaning.definitions.find(hasDefinition) : null;
+
+  return {
+    word: (entries[0].word || searchedWord).trim().toLowerCase(),
+    partOfSpeech: meaning && meaning.partOfSpeech ? meaning.partOfSpeech : "",
+    definition: firstDef ? firstDef.definition : "",
+    example: firstDef && firstDef.example ? firstDef.example : "",
+    savedAt: Date.now(),
+  };
+}
+
+// Save a word after a successful search.
+// Returns "saved", "exists" (already in the list) or "failed" (storage problem).
+function saveWord(entries, searchedWord) {
+  const record = buildRecord(entries, searchedWord);
+  displayedWord = record.word;
+
+  // No duplicates: words are stored in lowercase, so compare in lowercase.
+  if (savedWords.some((item) => item.word === record.word)) return "exists";
+
+  // Add it to the list on the page even if storage fails, so it still
+  // works for this visit.
+  savedWords.push(record);
+  renderMyWords();
+  return storeWords() ? "saved" : "failed";
+}
+
+function showSaveStatus(outcome) {
+  const messages = {
+    saved: "✓ Saved to My Words",
+    exists: "Already in My Words",
+    failed: "Added to My Words for this visit only (storage unavailable)",
+  };
+  saveStatusEl.textContent = messages[outcome];
+  saveStatusEl.className = `save-status ${outcome}`;
+  saveStatusEl.hidden = false;
+}
+
+function deleteWord(word) {
+  savedWords = savedWords.filter((item) => item.word !== word);
+  storeWords();
+  renderMyWords();
+  // If that word is on screen, its "Saved" status is no longer true.
+  if (displayedWord === word) saveStatusEl.hidden = true;
+}
+
+clearAllButton.addEventListener("click", () => {
+  const count = savedWords.length;
+  if (count === 0) return;
+
+  const plural = count === 1 ? "word" : "words";
+  if (!confirm(`Delete all ${count} saved ${plural}? This can't be undone.`)) return;
+
+  savedWords = [];
+  storeWords();
+  renderMyWords();
+  saveStatusEl.hidden = true;
+});
+
+// Redraw the whole My Words section from the savedWords array.
+function renderMyWords() {
+  wordCountEl.textContent = savedWords.length;
+  myWordsEmpty.hidden = savedWords.length > 0;
+  clearAllButton.hidden = savedWords.length === 0;
+
+  // Newest first. Copy the array with [...] so sorting doesn't change the original.
+  const newestFirst = [...savedWords].sort((a, b) => b.savedAt - a.savedAt);
+
+  myWordsList.replaceChildren();
+  for (const item of newestFirst) {
+    myWordsList.appendChild(buildSavedWordItem(item));
+  }
+}
+
+// Build one row of the list. Text from storage goes in with textContent only.
+function buildSavedWordItem(item) {
+  const row = document.createElement("li");
+  row.className = "saved-word";
+
+  // The main part is a <button>, so it also works with the keyboard.
+  const openButton = document.createElement("button");
+  openButton.type = "button";
+  openButton.className = "saved-word-open";
+  openButton.title = `Look up "${item.word}" again`;
+
+  const title = document.createElement("span");
+  title.className = "saved-word-title";
+  title.textContent = item.word;
+
+  if (item.partOfSpeech) {
+    const pos = document.createElement("em");
+    pos.className = "saved-word-pos";
+    pos.textContent = item.partOfSpeech;
+    title.appendChild(pos);
+  }
+
+  const definition = document.createElement("span");
+  definition.className = "saved-word-definition";
+  definition.textContent = item.definition;
+
+  openButton.append(title, definition);
+  openButton.addEventListener("click", () => {
+    input.value = item.word;
+    hideSuggestions();
+    search(item.word);
+    window.scrollTo({ top: 0, behavior: "smooth" }); // results are above the list
+  });
+
+  const deleteButton = document.createElement("button");
+  deleteButton.type = "button";
+  deleteButton.className = "saved-word-delete";
+  deleteButton.textContent = "×";
+  deleteButton.title = "Delete";
+  deleteButton.setAttribute("aria-label", `Delete "${item.word}" from My Words`);
+  deleteButton.addEventListener("click", () => deleteWord(item.word));
+
+  row.append(openButton, deleteButton);
+  return row;
+}
+
+/* ---------- Start-up ---------- */
+// Sync the toggle button with the theme the <head> script already applied,
+// then restore My Words from localStorage so it survives a refresh.
+applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+savedWords = loadWords();
+renderMyWords();
