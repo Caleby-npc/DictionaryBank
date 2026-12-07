@@ -111,16 +111,73 @@ form.addEventListener("submit", (event) => {
 
 /* ---------- Word predictions (Datamuse API) ---------- */
 
-const SUGGEST_COUNT = 6;
-// Ask for extra results, since multi-word phrases get filtered out.
+// Datamuse knows many more words than the Free Dictionary API, so each
+// prediction is checked against the dictionary before it is shown. That way
+// every prediction you see can actually be looked up.
+const SUGGEST_COUNT = 6;   // most predictions to show
+const CHECK_COUNT = 10;    // most predictions to check each time you pause typing
+// Ask Datamuse for extra results, since multi-word phrases get filtered out.
 const SUGGEST_URL = "https://api.datamuse.com/sug?max=15&s=";
-const SUGGEST_DELAY_MS = 200;
+const SUGGEST_DELAY_MS = 300; // a slightly longer pause means fewer checks
+// The dictionary API allows a limited number of requests. If it says
+// "too many requests", stop checking predictions for this long.
+const CHECK_PAUSE_MS = 2 * 60 * 1000; // 2 minutes
 const suggestionsEl = document.getElementById("suggestions");
 
 let suggestTimer = null;
 let suggestRequestId = 0;
 let suggestions = [];
 let activeIndex = -1;
+
+// Answers we already have from the dictionary, so no word is checked twice.
+// knownEntries also lets search() show a checked word instantly, without
+// downloading it again.
+const knownEntries = new Map(); // "hello" -> the API's reply for it
+const missingWords = new Set(); // words the dictionary doesn't have
+const pendingChecks = new Map(); // checks still on their way: word -> Promise
+let checksPausedUntil = 0;
+
+// Is this word in the dictionary? Resolves to true or false.
+// If we can't tell (network trouble, or the API asked us to slow down),
+// it resolves to true, so a prediction is shown rather than wrongly hidden.
+function isInDictionary(word) {
+  const key = word.toLowerCase();
+  if (knownEntries.has(key)) return Promise.resolve(true);
+  if (missingWords.has(key)) return Promise.resolve(false);
+  if (Date.now() < checksPausedUntil) return Promise.resolve(true);
+  if (pendingChecks.has(key)) return pendingChecks.get(key);
+
+  const check = (async () => {
+    try {
+      const response = await fetch(API_URL + encodeURIComponent(key));
+      if (response.status === 404) {
+        missingWords.add(key);
+        return false;
+      }
+      if (response.status === 429) {
+        // 429 = "Too Many Requests". Save the remaining requests for real searches.
+        checksPausedUntil = Date.now() + CHECK_PAUSE_MS;
+        return true;
+      }
+      if (!response.ok) return true;
+
+      const data = await response.json();
+      if (Array.isArray(data) && data.length > 0) {
+        knownEntries.set(key, data);
+        return true;
+      }
+      missingWords.add(key);
+      return false;
+    } catch {
+      return true; // network trouble: don't hide the word
+    } finally {
+      pendingChecks.delete(key);
+    }
+  })();
+
+  pendingChecks.set(key, check);
+  return check;
+}
 
 input.addEventListener("input", () => {
   clearTimeout(suggestTimer);
@@ -166,10 +223,17 @@ async function fetchSuggestions(text) {
     if (requestId !== suggestRequestId || input.value.trim() !== text) return;
 
     // Leave out multi-word phrases like "serendipity berry" (hyphenated words are kept).
-    suggestions = data
+    const candidates = data
       .map((item) => item.word)
       .filter((word) => !/\s/.test(word))
-      .slice(0, SUGGEST_COUNT);
+      .slice(0, CHECK_COUNT);
+
+    // Check all candidates at the same time, then keep only the ones the
+    // dictionary has, in Datamuse's order.
+    const found = await Promise.all(candidates.map(isInDictionary));
+    if (requestId !== suggestRequestId || input.value.trim() !== text) return;
+
+    suggestions = candidates.filter((word, i) => found[i]).slice(0, SUGGEST_COUNT);
     renderSuggestions(text);
   } catch {
     // Predictions are a nice extra: if they fail, quietly hide them.
@@ -272,32 +336,40 @@ async function search(rawWord) {
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
   try {
-    const response = await fetch(API_URL + encodeURIComponent(word), {
-      signal: controller.signal,
-    });
-    if (searchId !== currentSearchId) return; // a newer search has started
+    // If checking the predictions already downloaded this word, reuse it,
+    // so clicking a prediction shows the result instantly.
+    let data = knownEntries.get(word.toLowerCase());
 
-    if (response.status === 404) {
-      showMessage(
-        `Sorry, we couldn't find "${word}". Check the spelling or try another word.`,
-        "error"
-      );
-      return;
-    }
+    if (!data) {
+      const response = await fetch(API_URL + encodeURIComponent(word), {
+        signal: controller.signal,
+      });
+      if (searchId !== currentSearchId) return; // a newer search has started
 
-    if (!response.ok) {
-      showMessage(
-        `The dictionary service is having trouble right now (error ${response.status}). Please try again later.`,
-        "error"
-      );
-      return;
-    }
+      if (response.status === 404) {
+        missingWords.add(word.toLowerCase());
+        showMessage(
+          `Sorry, we couldn't find "${word}". Check the spelling or try another word.`,
+          "error"
+        );
+        return;
+      }
 
-    const data = await response.json();
-    if (searchId !== currentSearchId) return;
-    if (!Array.isArray(data) || data.length === 0) {
-      showMessage(`Sorry, we couldn't find "${word}".`, "error");
-      return;
+      if (!response.ok) {
+        showMessage(
+          `The dictionary service is having trouble right now (error ${response.status}). Please try again later.`,
+          "error"
+        );
+        return;
+      }
+
+      data = await response.json();
+      if (searchId !== currentSearchId) return;
+      if (!Array.isArray(data) || data.length === 0) {
+        showMessage(`Sorry, we couldn't find "${word}".`, "error");
+        return;
+      }
+      knownEntries.set(word.toLowerCase(), data); // remember it for next time
     }
 
     hideMessage();
