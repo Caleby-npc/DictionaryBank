@@ -339,12 +339,70 @@ function hideSuggestions() {
   input.removeAttribute("aria-activedescendant");
 }
 
-audioButton.addEventListener("click", () => {
-  if (audio) {
-    audio.currentTime = 0;
-    audio.play().catch(() => showMessage("Sorry, the pronunciation audio couldn't be played.", "error"));
+/* ---------- Pronunciation audio ---------- */
+// The Free Dictionary API's own recordings ("…/en/hello-uk.mp3") currently
+// fail with "403 Forbidden". They are copies of recordings on Wikimedia Commons
+// ("En-uk-hello.ogg"), so we try the Commons file first. If no recording
+// works, the browser reads the word out loud with its built-in speech voice.
+
+const COMMONS_FILE_URL = "https://commons.wikimedia.org/wiki/Special:FilePath/";
+const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+
+let audioSources = []; // recordings to try for the word on screen, best first
+let spokenWord = "";   // the word to read out if no recording works
+let playId = 0;        // a newer click or search cancels an older attempt
+
+// Turn ".../pronunciations/en/hello-uk.mp3" into the Commons address
+// for "En-uk-hello.ogg". Returns null if the link has a different shape.
+function toCommonsUrl(apiUrl) {
+  const match = /\/([^/]+)-([a-z]{2})\.mp3$/i.exec(apiUrl);
+  if (!match) return null;
+  const [, word, region] = match;
+  return `${COMMONS_FILE_URL}En-${region.toLowerCase()}-${word}.ogg`;
+}
+
+function stopPronunciation() {
+  playId++;
+  if (audio) audio.pause();
+  audio = null;
+  if (canSpeak) speechSynthesis.cancel();
+}
+
+async function playPronunciation() {
+  stopPronunciation();
+  const thisPlay = playId;
+
+  // Try each recording in turn. play() fails if the file can't be loaded.
+  for (const src of audioSources) {
+    const clip = new Audio(src);
+    audio = clip;
+    try {
+      await clip.play();
+      if (thisPlay !== playId) clip.pause(); // a newer click or search took over
+      return;
+    } catch {
+      if (thisPlay !== playId) return;
+      // This recording didn't work: try the next one.
+    }
   }
-});
+
+  // No recording worked, so let the browser say the word.
+  if (canSpeak && spokenWord) {
+    const utterance = new SpeechSynthesisUtterance(spokenWord);
+    utterance.lang = "en-US";
+    utterance.onerror = (event) => {
+      if (event.error !== "canceled" && event.error !== "interrupted") {
+        showMessage("Sorry, the pronunciation couldn't be played.", "error");
+      }
+    };
+    speechSynthesis.speak(utterance);
+    return;
+  }
+
+  showMessage("Sorry, the pronunciation couldn't be played.", "error");
+}
+
+audioButton.addEventListener("click", playPronunciation);
 
 async function search(rawWord) {
   const word = rawWord.trim();
@@ -434,16 +492,16 @@ function renderResult(entries) {
 
   phoneticEl.textContent = getPhonetic(entries);
 
-  // Use an audio clip from any entry, if one exists.
+  // Pronunciation: make a list of recordings to try, best first.
+  // The Wikimedia Commons copies come first, then the API's own links.
   const allPhonetics = entries.flatMap((e) => e.phonetics || []);
-  const audioSrc = (allPhonetics.find((p) => p.audio) || {}).audio;
-  if (audioSrc) {
-    audio = new Audio(audioSrc);
-    audioButton.hidden = false;
-  } else {
-    audio = null;
-    audioButton.hidden = true;
-  }
+  const apiAudio = [...new Set(allPhonetics.map((p) => p.audio).filter(Boolean))];
+  audioSources = [...apiAudio.map(toCommonsUrl).filter(Boolean), ...apiAudio];
+  spokenWord = first.word;
+  stopPronunciation();
+
+  // With the speech fallback, every word can be pronounced.
+  audioButton.hidden = audioSources.length === 0 && !canSpeak;
 
   // Group meanings by part of speech across all entries.
   const groups = new Map();
@@ -535,7 +593,7 @@ function hideMessage() {
 function hideResult() {
   resultEl.hidden = true;
   displayedWord = null;
-  if (audio) audio.pause();
+  stopPronunciation();
 }
 
 /* ---------- My Words (saved in localStorage) ---------- */
@@ -798,7 +856,7 @@ function startReview() {
   if (cards.length === 0) return;
 
   hideSuggestions();
-  if (audio) audio.pause();
+  stopPronunciation();
 
   // The session covers the cards that are due right now. A card rated
   // "Again" comes back in a later session, once its 10 minutes are up.
