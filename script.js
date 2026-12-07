@@ -7,6 +7,21 @@ const WORDS_KEY = "wordLookup.words";
 const THEME_KEY = "wordLookup.theme";
 const VALID_THEMES = ["light", "dark"];
 
+// Flashcard spaced repetition (a simple Leitner system).
+// Every card sits in a "box" from 1 to 5. These are how long to wait before
+// a card in each box is due for review again. Change them to tweak the schedule.
+const MINUTE = 60 * 1000; // in milliseconds
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const REVIEW_INTERVALS = {
+  1: 10 * MINUTE,
+  2: 1 * DAY,
+  3: 3 * DAY,
+  4: 7 * DAY,
+  5: 14 * DAY,
+};
+const MAX_BOX = 5;
+
 const form = document.getElementById("search-form");
 const input = document.getElementById("search-input");
 const button = document.getElementById("search-button");
@@ -24,6 +39,24 @@ const myWordsList = document.getElementById("my-words-list");
 const myWordsEmpty = document.getElementById("my-words-empty");
 const wordCountEl = document.getElementById("word-count");
 const clearAllButton = document.getElementById("clear-all");
+const studyButton = document.getElementById("study-button");
+const lookupView = document.getElementById("lookup-view");
+const reviewEl = document.getElementById("review");
+const reviewProgress = document.getElementById("review-progress");
+const reviewQuit = document.getElementById("review-quit");
+const reviewSession = document.getElementById("review-session");
+const cardWord = document.getElementById("card-word");
+const cardPhonetic = document.getElementById("card-phonetic");
+const cardBack = document.getElementById("card-back");
+const cardPos = document.getElementById("card-pos");
+const cardDefinition = document.getElementById("card-definition");
+const cardExample = document.getElementById("card-example");
+const showAnswerButton = document.getElementById("show-answer");
+const ratingButtons = document.getElementById("rating-buttons");
+const rateGoodButton = document.getElementById("rate-good");
+const reviewSummary = document.getElementById("review-summary");
+const summaryText = document.getElementById("summary-text");
+const reviewBack = document.getElementById("review-back");
 
 let audio = null;
 let savedWords = [];       // in-memory copy of My Words (the source of truth while the page is open)
@@ -327,15 +360,10 @@ function renderResult(entries) {
   const first = entries[0];
   wordEl.textContent = first.word;
 
-  // Prefer a phonetic text from any entry, and an audio clip if one exists.
-  const allPhonetics = entries.flatMap((e) => e.phonetics || []);
-  const phoneticText =
-    first.phonetic ||
-    entries.map((e) => e.phonetic).find(Boolean) ||
-    (allPhonetics.find((p) => p.text) || {}).text ||
-    "";
-  phoneticEl.textContent = phoneticText;
+  phoneticEl.textContent = getPhonetic(entries);
 
+  // Use an audio clip from any entry, if one exists.
+  const allPhonetics = entries.flatMap((e) => e.phonetics || []);
   const audioSrc = (allPhonetics.find((p) => p.audio) || {}).audio;
   if (audioSrc) {
     audio = new Audio(audioSrc);
@@ -374,6 +402,14 @@ function renderResult(entries) {
   }
 
   resultEl.hidden = false;
+}
+
+// Find a phonetic spelling (e.g. "/həˈləʊ/") anywhere in the API reply, or "".
+function getPhonetic(entries) {
+  const fromEntry = entries.map((e) => e.phonetic).find(Boolean);
+  const allPhonetics = entries.flatMap((e) => e.phonetics || []);
+  const fromList = (allPhonetics.find((p) => p.text) || {}).text;
+  return fromEntry || fromList || "";
 }
 
 function buildMeaning(partOfSpeech, group) {
@@ -432,7 +468,16 @@ function hideResult() {
 
 /* ---------- My Words (saved in localStorage) ---------- */
 // Each saved record looks like this:
-// { word: "hello", partOfSpeech: "noun", definition: "...", example: "", savedAt: 1733650000000 }
+// { word: "hello", phonetic: "/həˈləʊ/", partOfSpeech: "noun", definition: "...", example: "",
+//   savedAt: 1733650000000,
+//   box: 1, dueAt: 1733650000000, reviews: 0 }   <- flashcard fields
+//
+// Words saved before flashcards existed don't have the last three fields
+// (or phonetic). loadWords() adds them automatically; see "MIGRATION" below.
+
+// Checks used to decide whether a record's flashcard fields are usable.
+const isValidBox = (box) => Number.isInteger(box) && box >= 1 && box <= MAX_BOX;
+const isValidReviews = (reviews) => Number.isInteger(reviews) && reviews >= 0;
 
 // Read the saved list from localStorage. If anything is wrong with it,
 // ignore it and start with an empty list instead of crashing.
@@ -464,13 +509,33 @@ function loadWords() {
   }
 
   // Fill in any other missing fields so the rest of the code can rely on them.
-  return data.map((item) => ({
+  const now = Date.now();
+  const words = data.map((item) => ({
     word: item.word.trim().toLowerCase(),
+    phonetic: typeof item.phonetic === "string" ? item.phonetic : "",
     partOfSpeech: typeof item.partOfSpeech === "string" ? item.partOfSpeech : "",
     definition: typeof item.definition === "string" ? item.definition : "",
     example: typeof item.example === "string" ? item.example : "",
     savedAt: typeof item.savedAt === "number" ? item.savedAt : 0,
+    // MIGRATION: older records have no flashcard fields. They start in
+    // box 1, due right now, with no reviews, and no saved word is lost.
+    box: isValidBox(item.box) ? item.box : 1,
+    dueAt: Number.isFinite(item.dueAt) ? item.dueAt : now,
+    reviews: isValidReviews(item.reviews) ? item.reviews : 0,
   }));
+
+  // If any record had to be upgraded, save the upgraded list straight away,
+  // so localStorage is in the new format from now on.
+  const needsUpgrade = data.some(
+    (item) =>
+      typeof item.phonetic !== "string" ||
+      !isValidBox(item.box) ||
+      !Number.isFinite(item.dueAt) ||
+      !isValidReviews(item.reviews)
+  );
+  if (needsUpgrade) writeStorage(WORDS_KEY, JSON.stringify(words));
+
+  return words;
 }
 
 // Write the in-memory list to localStorage. Returns true if it worked.
@@ -486,12 +551,18 @@ function buildRecord(entries, searchedWord) {
   const meaning = meanings.find((m) => (m.definitions || []).some(hasDefinition));
   const firstDef = meaning ? meaning.definitions.find(hasDefinition) : null;
 
+  const now = Date.now();
   return {
     word: (entries[0].word || searchedWord).trim().toLowerCase(),
+    phonetic: getPhonetic(entries),
     partOfSpeech: meaning && meaning.partOfSpeech ? meaning.partOfSpeech : "",
     definition: firstDef ? firstDef.definition : "",
     example: firstDef && firstDef.example ? firstDef.example : "",
-    savedAt: Date.now(),
+    savedAt: now,
+    // A new flashcard starts in box 1 and is due immediately.
+    box: 1,
+    dueAt: now,
+    reviews: 0,
   };
 }
 
@@ -556,6 +627,8 @@ function renderMyWords() {
   for (const item of newestFirst) {
     myWordsList.appendChild(buildSavedWordItem(item));
   }
+
+  updateStudyButton(); // the number of due cards may have changed
 }
 
 // Build one row of the list. Text from storage goes in with textContent only.
@@ -603,6 +676,200 @@ function buildSavedWordItem(item) {
   row.append(openButton, deleteButton);
   return row;
 }
+
+/* ---------- Flashcard review (spaced repetition) ---------- */
+// How it works (a Leitner system):
+// - Every saved word is a card in a box from 1 to 5.
+// - "Good" moves a card up one box, "Easy" up two, "Again" back to box 1.
+// - Higher boxes wait longer before the card is due again (REVIEW_INTERVALS).
+// So words you know well come up rarely, and tricky words come up often.
+
+const RATING_LABELS = { again: "Again", good: "Good", easy: "Easy" };
+const RATING_KEYS = { 1: "again", 2: "good", 3: "easy" }; // keyboard shortcuts
+
+// The running review session, or null when not reviewing. Looks like:
+// { cards: [...], index: 0, revealed: false, finished: false,
+//   counts: { again: 0, good: 0, easy: 0 } }
+let session = null;
+
+// All cards whose review time has arrived, the most overdue first.
+function getDueCards() {
+  const now = Date.now();
+  return savedWords
+    .filter((card) => card.dueAt <= now)
+    .sort((a, b) => a.dueAt - b.dueAt);
+}
+
+function updateStudyButton() {
+  const dueCount = getDueCards().length;
+  studyButton.disabled = dueCount === 0;
+  studyButton.textContent = dueCount === 0 ? "Nothing due" : `Study (${dueCount} due)`;
+}
+
+// Which box a card moves to for a rating (never above MAX_BOX).
+function nextBox(box, rating) {
+  if (rating === "again") return 1;
+  if (rating === "good") return Math.min(box + 1, MAX_BOX);
+  return Math.min(box + 2, MAX_BOX); // "easy"
+}
+
+// Turn milliseconds into friendly text: "10 min", "1 day", "3 days".
+function formatInterval(ms) {
+  const plural = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  if (ms < HOUR) return `${Math.round(ms / MINUTE)} min`;
+  if (ms < DAY) return plural(Math.round(ms / HOUR), "hour");
+  return plural(Math.round(ms / DAY), "day");
+}
+
+function startReview() {
+  const cards = getDueCards();
+  if (cards.length === 0) return;
+
+  hideSuggestions();
+  if (audio) audio.pause();
+
+  // The session covers the cards that are due right now. A card rated
+  // "Again" comes back in a later session, once its 10 minutes are up.
+  session = { cards, index: 0, revealed: false, finished: false, counts: { again: 0, good: 0, easy: 0 } };
+
+  lookupView.hidden = true;
+  reviewEl.hidden = false;
+  reviewSession.hidden = false;
+  reviewSummary.hidden = true;
+  reviewQuit.hidden = false;
+  window.scrollTo({ top: 0 });
+  showCard();
+}
+
+// Show the front of the current card.
+function showCard() {
+  const card = session.cards[session.index];
+  session.revealed = false;
+
+  reviewProgress.textContent = `Card ${session.index + 1} of ${session.cards.length}`;
+  cardWord.textContent = card.word;
+  cardPhonetic.textContent = card.phonetic;
+
+  // Fill in the back now, but keep it hidden until "Show answer".
+  cardPos.textContent = card.partOfSpeech;
+  cardDefinition.textContent = card.definition || "No definition was saved for this word.";
+  cardExample.textContent = card.example ? `“${card.example}”` : "";
+
+  cardBack.hidden = true;
+  ratingButtons.hidden = true;
+  showAnswerButton.hidden = false;
+  showAnswerButton.focus();
+}
+
+function revealAnswer() {
+  if (!session || session.finished || session.revealed) return;
+  session.revealed = true;
+
+  // Label each rating button with when the card would come back,
+  // e.g. "Good (1 day)".
+  const card = session.cards[session.index];
+  for (const rateButton of ratingButtons.children) {
+    const rating = rateButton.dataset.rating;
+    const wait = REVIEW_INTERVALS[nextBox(card.box, rating)];
+    rateButton.textContent = `${RATING_LABELS[rating]} (${formatInterval(wait)})`;
+  }
+
+  cardBack.hidden = false;
+  showAnswerButton.hidden = true;
+  ratingButtons.hidden = false;
+  rateGoodButton.focus();
+}
+
+function rateCard(rating) {
+  if (!session || session.finished || !session.revealed) return;
+
+  // "card" is the same object as in savedWords, so changing it here
+  // changes the saved list too.
+  const card = session.cards[session.index];
+  card.box = nextBox(card.box, rating);
+  card.dueAt = Date.now() + REVIEW_INTERVALS[card.box]; // "Again" -> box 1 -> 10 min
+  card.reviews += 1;
+  session.counts[rating] += 1;
+
+  // Save after every rating, so progress survives a refresh mid-session.
+  storeWords();
+
+  session.index += 1;
+  if (session.index < session.cards.length) {
+    showCard();
+  } else {
+    showSummary();
+  }
+}
+
+function showSummary() {
+  session.finished = true;
+  const reviewed = session.index;
+
+  reviewProgress.textContent = "";
+  reviewSession.hidden = true;
+  reviewQuit.hidden = true;
+  reviewSummary.hidden = false;
+
+  summaryText.textContent = `You reviewed ${reviewed} card${reviewed === 1 ? "" : "s"}.`;
+  document.getElementById("summary-again").textContent = session.counts.again;
+  document.getElementById("summary-good").textContent = session.counts.good;
+  document.getElementById("summary-easy").textContent = session.counts.easy;
+  reviewBack.focus();
+}
+
+// Leave review mode (from Quit, the summary's Back button, or Esc).
+// Ratings were already saved, so quitting early loses nothing.
+function closeReview() {
+  session = null;
+  reviewEl.hidden = true;
+  lookupView.hidden = false;
+  renderMyWords(); // refresh the list and the "Study (n due)" count
+  studyButton.focus();
+}
+
+studyButton.addEventListener("click", startReview);
+showAnswerButton.addEventListener("click", revealAnswer);
+ratingButtons.addEventListener("click", (event) => {
+  const rateButton = event.target.closest("[data-rating]");
+  if (rateButton) rateCard(rateButton.dataset.rating);
+});
+reviewQuit.addEventListener("click", closeReview);
+reviewBack.addEventListener("click", closeReview);
+
+// Keyboard shortcuts. They only work while a review session is open.
+document.addEventListener("keydown", (event) => {
+  if (!session) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeReview();
+    return;
+  }
+  if (session.finished) return; // on the summary, Enter just presses the focused button
+
+  if (!session.revealed && (event.key === " " || event.key === "Enter")) {
+    // If another button (like Quit) has focus, let Space/Enter press that button.
+    const focusedButton = event.target.closest && event.target.closest("button");
+    if (focusedButton && focusedButton !== showAnswerButton) return;
+    event.preventDefault(); // stop the page scrolling on Space
+    revealAnswer();
+    return;
+  }
+
+  const rating = RATING_KEYS[event.key];
+  if (session.revealed && rating) {
+    event.preventDefault();
+    rateCard(rating);
+  }
+});
+
+// Cards become due as time passes (e.g. 10 minutes after "Again"),
+// so refresh the Study button's count every 30 seconds.
+setInterval(() => {
+  if (!session) updateStudyButton();
+}, 30 * 1000);
 
 /* ---------- Start-up ---------- */
 // Sync the toggle button with the theme the <head> script already applied,

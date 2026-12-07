@@ -37,6 +37,8 @@
       <p class="subtitle">Look up any English word</p>
     </header>
 
+    <!-- Everything for looking words up. Hidden while a review session is running. -->
+    <div id="lookup-view">
     <form id="search-form" class="search" role="search" novalidate>
       <label for="search-input" class="visually-hidden">Word to look up</label>
       <div class="search-field">
@@ -83,12 +85,63 @@
           My Words
           <span id="word-count" class="badge">0</span>
         </h2>
-        <button id="clear-all" class="clear-all" type="button" hidden>Clear all</button>
+        <div class="my-words-actions">
+          <button id="study-button" class="study-button" type="button" disabled>Nothing due</button>
+          <button id="clear-all" class="clear-all" type="button" hidden>Clear all</button>
+        </div>
       </div>
       <p id="my-words-empty" class="my-words-empty">
         No saved words yet. Words you look up will appear here.
       </p>
       <ul id="my-words-list" class="my-words-list"></ul>
+    </section>
+    </div>
+
+    <!-- Flashcard review mode. Filled in by script.js. -->
+    <section id="review" class="review" aria-labelledby="review-title" hidden>
+      <div class="review-header">
+        <h2 id="review-title" class="review-title">Study</h2>
+        <p id="review-progress" class="review-progress" aria-live="polite"></p>
+        <button id="review-quit" class="review-quit" type="button">Quit</button>
+      </div>
+
+      <!-- One card at a time -->
+      <div id="review-session">
+        <div class="flashcard">
+          <p id="card-word" class="card-word"></p>
+          <p id="card-phonetic" class="card-phonetic"></p>
+
+          <div id="card-back" class="card-back" hidden>
+            <p id="card-pos" class="card-pos"></p>
+            <p id="card-definition" class="card-definition"></p>
+            <p id="card-example" class="card-example"></p>
+          </div>
+        </div>
+
+        <button id="show-answer" class="show-answer" type="button">Show answer</button>
+
+        <div id="rating-buttons" class="rating-buttons" hidden>
+          <button id="rate-again" class="rate rate-again" type="button" data-rating="again"></button>
+          <button id="rate-good" class="rate rate-good" type="button" data-rating="good"></button>
+          <button id="rate-easy" class="rate rate-easy" type="button" data-rating="easy"></button>
+        </div>
+
+        <p class="review-hint">
+          Shortcuts: <kbd>Space</kbd> show answer · <kbd>1</kbd> Again · <kbd>2</kbd> Good · <kbd>3</kbd> Easy · <kbd>Esc</kbd> quit
+        </p>
+      </div>
+
+      <!-- Shown when the session ends -->
+      <div id="review-summary" class="review-summary" hidden>
+        <p class="summary-title">🎉 All done!</p>
+        <p id="summary-text" class="summary-text"></p>
+        <ul class="summary-counts">
+          <li class="count-again">Again <strong id="summary-again">0</strong></li>
+          <li class="count-good">Good <strong id="summary-good">0</strong></li>
+          <li class="count-easy">Easy <strong id="summary-easy">0</strong></li>
+        </ul>
+        <button id="review-back" class="review-back" type="button">Back to My Words</button>
+      </div>
     </section>
   </main>
 
