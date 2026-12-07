@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dictionary</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <h1>Dictionary</h1>
+      <p class="subtitle">Look up any English word</p>
+    </header>
+
+    <form id="search-form" class="search" role="search" novalidate>
+      <label for="search-input" class="visually-hidden">Word to look up</label>
+      <div class="search-field">
+        <input
+          id="search-input"
+          type="search"
+          placeholder="Type a word, e.g. serendipity"
+          autocomplete="off"
+          spellcheck="false"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-controls="suggestions"
+          aria-expanded="false"
+        >
+        <ul id="suggestions" class="suggestions" role="listbox" hidden></ul>
+      </div>
+      <button type="submit" id="search-button">Search</button>
+    </form>
+
+    <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+
+    <section id="result" class="result" hidden aria-live="polite">
+      <div class="word-header">
+        <div>
+          <h2 id="word" class="word"></h2>
+          <p id="phonetic" class="phonetic"></p>
+        </div>
+        <button id="audio-button" class="audio-button" type="button" aria-label="Play pronunciation" hidden>
+          &#9654;
+        </button>
+      </div>
+      <div id="meanings"></div>
+      <p id="source" class="source"></p>
+    </section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>
