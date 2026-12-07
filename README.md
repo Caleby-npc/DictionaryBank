@@ -31,11 +31,11 @@ Word Lookup is a simple web app that looks up English word definitions, showing 
 
 ## Screenshot
 
-_Screenshot coming soon._
+<img width="1006" height="667" alt="image" src="https://github.com/user-attachments/assets/7d9ecda1-a9bb-4d46-8b77-bd9c0582089e" />
+<img width="997" height="691" alt="image" src="https://github.com/user-attachments/assets/a05a729b-7a43-49c8-a0e4-3c454147746a" />
+<img width="1002" height="632" alt="image" src="https://github.com/user-attachments/assets/08210b87-8e1e-4a6e-b7e2-16b0d93c0576" />
+<img width="982" height="722" alt="image" src="https://github.com/user-attachments/assets/d1be1ab4-c327-4ceb-84ce-f5b8b6325d99" />
 
-<!-- To add one: save an image as docs/screenshot.png, then replace the line above with:
-![Word Lookup showing the definition of a word, with the My Words list below](docs/screenshot.png)
--->
 
 ## Run locally
 
