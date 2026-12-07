@@ -13,7 +13,7 @@ Word Lookup is a simple web app that looks up English word definitions, showing 
 - **Search any English word** and see its definitions grouped by part of speech (noun, verb, …), with example sentences and synonyms when available.
 - **Word predictions** appear below the search bar as you type. Pick one with the mouse or the arrow keys and Enter.
 - **Phonetic spelling and audio:** see how a word is pronounced, and play the recording when one is available.
-- **My Words:** every successful search is saved automatically with `localStorage`, with no duplicates. The list shows newest first, has a count badge, lets you delete single words or clear all (with a confirmation), and re-searches a word when you click it.
+- **My Words:** every successful search is saved automatically with `localStorage`, with no duplicates. The list shows newest first, has a count badge, lets you delete single words or clear all (with a confirmation), and re-searches a word when you click it. You can study it, studying model works just like Anki.
 - **Dark / light mode:** a 🌙 / ☀️ toggle that remembers your choice. It follows your system setting until you pick one, with no flash of the wrong theme on reload.
 - **Friendly messages** for empty searches, words that aren't found, network problems, and browsers that block storage.
 - **Responsive layout** that works on phones and desktops.
